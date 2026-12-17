@@ -98,6 +98,9 @@ struct ViewfinderView: View {
     @State private var locked = false
     @State private var markerMode: MarkerType?
     @State private var showSettings = false
+    @State private var showSetup = false
+    @State private var showNotes = false
+    @State private var showShot = false
     @State private var showExposure = false
     @State private var flash = false
     @State private var message: String?
@@ -189,6 +192,25 @@ struct ViewfinderView: View {
         .onChange(of: exposureKey) { _, _ in applyExposure() }
         .onChange(of: camera.status) { _, _ in applyExposure() }
         .sheet(isPresented: $showSettings) { settingsSheet }
+        .sheet(isPresented: $showSetup) {
+            RecceSetupSheet(title: "Setup", subtitle: "Camera, lens and frame for shot \(shot.shotNumber).", button: "Apply",
+                            initial: RecceChoice.of(shot)) { c in
+                c.apply(to: shot)
+                try? context.save()
+            }
+        }
+        .sheet(isPresented: $showNotes) {
+            if let session = shot.scene?.session { NoteComposer(session: session, shotId: shot.id) }
+        }
+        .sheet(isPresented: $showShot) {
+            NavigationStack {
+                ShotDetailView(shot: shot)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showShot = false } } }
+            }
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 600)
+            #endif
+        }
         .sheet(isPresented: $showExposure) { exposureSheet }
         #if os(macOS)
         .frame(minWidth: 900, minHeight: 560)
@@ -209,11 +231,11 @@ struct ViewfinderView: View {
                 }
                 focalChips.padding(.horizontal, 8)
                 HStack {
-                    markerMenu
+                    LastFrameThumb(shot: shot) { showShot = true }
                     Spacer()
                     captureButton
                     Spacer()
-                    lockButton
+                    setupButton
                 }
                 .padding(.horizontal, 24)
             }
@@ -242,9 +264,9 @@ struct ViewfinderView: View {
                 VStack(spacing: 8) { toolButtons }.padding(.leading, 14)
                 Spacer()
                 VStack(spacing: 16) {
-                    lockButton
+                    setupButton
                     captureButton
-                    markerMenu
+                    LastFrameThumb(shot: shot) { showShot = true }
                 }
                 .padding(.trailing, 14)
             }
@@ -285,14 +307,19 @@ struct ViewfinderView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// Camera and lens; tap to change them (Setup).
     private var cameraPill: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(shot.camera.model).font(.caption.bold()).lineLimit(1)
-            Text(shot.lens.model).font(.caption2).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+        Button { showSetup = true } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(QuickRecce.shortName(shot.camera) + " ▾").font(.caption.bold()).lineLimit(1)
+                Text(QuickRecce.setName(shot.lens)).font(.caption2).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5).background(Theme.panel, in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+            .frame(maxWidth: 170)
         }
-        .padding(.horizontal, 10).padding(.vertical, 5).background(Theme.panel, in: RoundedRectangle(cornerRadius: 8))
-        .foregroundStyle(.white)
-        .frame(maxWidth: 170)
+        .buttonStyle(.plain)
+        .disabled(locked)
     }
 
     private var aspectMenu: some View {
@@ -434,13 +461,46 @@ struct ViewfinderView: View {
     @ViewBuilder private var toolButtons: some View {
         roundButton("Grid", on: showThirds) { showThirds.toggle() }
         roundButton("Level", on: showLevel) { showLevel.toggle() }
+        guidesMenu
         #if os(iOS)
         lutMenu
         expoMenu
         #else
         roundButton("Expo", on: exposureMode == .match) { showExposure = true }
         #endif
-        roundButton("Setup", on: false) { showSettings = true }
+        roundButton("Notes", on: false) { showNotes = true }
+    }
+
+    /// Camera, lens and frame for the shot (same sheet as a new recce).
+    private var setupButton: some View {
+        Button { if locked { show("Zoom is locked (Guides › Lock zoom)") } else { showSetup = true } } label: {
+            Text("Setup").font(.system(size: 11, weight: .bold)).frame(width: 48, height: 48)
+                .background(Color.white.opacity(0.9), in: Circle()).foregroundStyle(Color.black)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Centre cross, safe areas, surroundings, compare, distortion, W/M/C, lock and markers.
+    private var guidesMenu: some View {
+        Menu {
+            Toggle("Centre cross", isOn: $showCenter)
+            Toggle("Safe areas (90% / 80%)", isOn: $showSafe)
+            Toggle("Show outside the frame", isOn: $surroundings)
+            Toggle("Compare focal lengths", isOn: $compare)
+            if Distortion.hasProfile(shot.lens) { Toggle("Lens distortion", isOn: $showDistortion) }
+            Toggle("W / M / C buttons", isOn: $showShotSizes)
+            Divider()
+            Toggle("Lock zoom", isOn: $locked)
+            Menu("Place markers") {
+                ForEach(MarkerType.allCases) { t in
+                    Button { markerMode = t } label: { Label(t.label, systemImage: t.symbol) }
+                }
+            }
+            if markerMode != nil { Button("Stop placing markers") { markerMode = nil } }
+            if !shot.markers.isEmpty { Button("Remove all markers", role: .destructive) { removeMarkers() } }
+            Divider()
+            Button("Viewfinder settings…") { showSettings = true }
+        } label: { roundLabel("Guides", on: showCenter || showSafe || surroundings || locked || markerMode != nil) }
     }
 
     private func roundButton(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -506,19 +566,6 @@ struct ViewfinderView: View {
         } label: { roundLabel("Expo", on: toolsOn) }
     }
 
-    private var markerMenu: some View {
-        Menu {
-            Button("Stop placing markers") { markerMode = nil }
-            ForEach(MarkerType.allCases) { t in
-                Button { markerMode = t } label: { Label(t.label, systemImage: t.symbol) }
-            }
-            if !shot.markers.isEmpty {
-                Divider()
-                Button("Remove all markers", role: .destructive) { removeMarkers() }
-            }
-        } label: { Image(systemName: "mappin.and.ellipse").hudChip(markerMode != nil) }
-    }
-
     private var captureButton: some View {
         Button { Task { await capture() } } label: {
             Circle().strokeBorder(.white, lineWidth: 4).frame(width: 66, height: 66)
@@ -527,12 +574,6 @@ struct ViewfinderView: View {
         .buttonStyle(.plain)
         .disabled(camera.status != .running)
         .accessibilityLabel("Capture reference photo")
-    }
-
-    private var lockButton: some View {
-        Button { locked.toggle() } label: { Image(systemName: locked ? "lock.fill" : "lock.open").hudChip(locked) }
-            .buttonStyle(.plain)
-            .accessibilityLabel(locked ? "Unlock zoom" : "Lock zoom")
     }
 
     @ViewBuilder private var statusOverlay: some View {
@@ -800,7 +841,7 @@ struct ViewfinderView: View {
                 #endif
             }
             .formStyle(.grouped)
-            .navigationTitle("Viewfinder")
+            .navigationTitle("Viewfinder settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
         }
         #if os(macOS)
@@ -1079,6 +1120,41 @@ struct SplitHandle: View {
                     })
             }
             .coordinateSpace(.named("split"))
+        }
+    }
+}
+
+/// The shot's newest reference photo, small; tap to open the shot.
+struct LastFrameThumb: View {
+    let shot: RecceShot
+    let action: () -> Void
+    @State private var image: PlatformImage?
+
+    private var newest: ShotReference? { shot.references.max { $0.date < $1.date } }
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.37, green: 0.55, blue: 0.84), Color(red: 0.08, green: 0.16, blue: 0.35)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let image { Image(platformImage: image).resizable().scaledToFill() }
+            }
+            .frame(width: 46, height: 46)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open shot \(shot.shotNumber)")
+        .task(id: newest?.fileName) {
+            guard let url = newest?.fileURL else { image = nil; return }
+            image = await Task.detached(priority: .utility) { () -> PlatformImage? in
+                guard let full = ImageLoader.load(url) else { return nil }
+                #if os(iOS)
+                return full.preparingThumbnail(of: CGSize(width: 140, height: 140 * full.size.height / max(full.size.width, 1))) ?? full
+                #else
+                return full
+                #endif
+            }.value
         }
     }
 }

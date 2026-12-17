@@ -150,7 +150,7 @@ final class CameraController: NSObject, ObservableObject {
         if !session.outputs.contains(videoOutput) {
             videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             videoOutput.alwaysDiscardsLateVideoFrames = true
-            videoOutput.deliversPreviewSizedOutputBuffers = true
+            // No deliversPreviewSizedOutputBuffers: it throws on some phones (iPhone SE 2nd gen); PictureFeed scales frames down.
             if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         }
         #endif

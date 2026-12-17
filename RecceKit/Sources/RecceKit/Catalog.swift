@@ -77,7 +77,8 @@ public enum CSV {
 /// A database entry with the same id as a built-in one replaces it.
 public enum Catalog {
     public static let cameras: [CameraProfile] = merge(BuiltInLibrary.cameras, databaseCameras)
-    public static let lenses: [LensProfile] = merge(BuiltInLibrary.lenses, databaseLenses)
+    /// Built-ins, the database, then the maker-neutral sets used for a quick recce (see `QuickRecce`).
+    public static let lenses: [LensProfile] = merge(BuiltInLibrary.lenses, databaseLenses) + QuickRecce.genericLenses
 
     public static let databaseCameras: [CameraProfile] = loadCameras(text(resource: "cameras"))
     public static let databaseLenses: [LensProfile] = loadLenses(text(resource: "lenses"))

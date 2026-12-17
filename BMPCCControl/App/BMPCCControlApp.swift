@@ -23,6 +23,11 @@ enum Prefs {
     static let favoriteCameras = "favoriteCameraIds"
     static let favoriteLenses = "favoriteLensIds"
     static let noteLanguage = "noteLanguage"
+    // Recce setup (camera, mode, lens, focal length and frame last used) and saved kits.
+    static let defaultMode = "defaultModeId"
+    static let defaultFocal = "defaultFocal"
+    static let defaultAspect = "defaultAspect"
+    static let kits = "recceKits"
 }
 
 extension View {

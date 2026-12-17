@@ -112,6 +112,12 @@ final class PictureFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         guard s.active else { return }
         var src = CIImage(cvPixelBuffer: pixels).oriented(o)
         src = src.transformed(by: CGAffineTransform(translationX: -src.extent.minX, y: -src.extent.minY))
+        // Work on a preview-sized copy (the camera delivers full photo-size frames): about 1280 px on the long side.
+        let longSide = max(src.extent.width, src.extent.height)
+        if longSide > 1280 {
+            let k = 1280 / longSide
+            src = src.samplingLinear().transformed(by: CGAffineTransform(scaleX: k, y: k))
+        }
         let base = graded(src, s)
         if s.drawsPicture, let target { draw(tools(base, original: src, s), to: target) }
         if s.scope != ScopeKind.none, let model { measure(base, s, model: model) }
