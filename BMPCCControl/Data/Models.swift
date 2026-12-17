@@ -241,6 +241,14 @@ final class ShotReference {
     var frameY: Double?
     var frameWidth: Double?
     var frameHeight: Double?
+    /// The shot's settings when the photo was taken (the shot can be changed later). Nil in older recces.
+    var cameraId: String?
+    var sensorModeId: String?
+    var lensId: String?
+    var focalLength: String?
+    var aspectRatio: String?
+    /// The phone's angle of view was measured by the user (otherwise the frame lines are approximate).
+    var calibrated: Bool?
     var shot: RecceShot?
 
     init(id: String = UUID().uuidString, fileName: String, date: Date = .now) {
@@ -250,6 +258,23 @@ final class ShotReference {
     }
 
     var fileURL: URL { FileStore.referencesFolder.appendingPathComponent(fileName) }
+
+    /// Keeps the shot's camera, mode, lens, focal length and frame with the photo.
+    func remember(_ shot: RecceShot, calibrated: Bool) {
+        cameraId = shot.baseCamera.id
+        sensorModeId = shot.sensorMode.id
+        lensId = shot.lens.id
+        focalLength = shot.focalLength
+        aspectRatio = shot.aspectRatio
+        self.calibrated = calibrated
+    }
+
+    /// "Taken at 18mm · 16:9 · approximate" (nil for older photos without settings).
+    var settingsText: String? {
+        guard let focalLength, let aspectRatio else { return nil }
+        let lens = lensId.flatMap { Catalog.lens(id: $0) }.map { QuickRecce.setName($0) }
+        return ([lens, focalLength, aspectRatio].compactMap { $0 } + [calibrated == true ? "calibrated" : "approximate"]).joined(separator: " · ")
+    }
 }
 
 @Model

@@ -31,6 +31,18 @@ struct SceneDetailView: View {
                 TextField("Scene notes", text: $scene.notes, axis: .vertical).lineLimit(2...6)
             }
 
+            Section {
+                let frames = scene.shots.reduce(0) { $0 + $1.references.count }
+                NavigationLink { CompareView(scene: scene) } label: {
+                    Label { VStack(alignment: .leading) {
+                        Text("Compare frames")
+                        Text(frames == 0 ? "No saved frames yet" : "\(frames) saved frame\(frames == 1 ? "" : "s"), side by side")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } } icon: { Image(systemName: "square.grid.2x2") }
+                }
+                .disabled(frames == 0)
+            }
+
             Section("Shots") {
                 ForEach(scene.sortedShots) { shot in
                     NavigationLink { ShotDetailView(shot: shot) } label: { ShotRow(shot: shot) }
@@ -48,6 +60,8 @@ struct SceneDetailView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
         .navigationTitle("Scene \(scene.sceneNumber)")
         .viewfinderCover(shot: $viewfinderShot)
         .onDisappear { scene.session?.touch(); try? context.save() }
@@ -65,8 +79,13 @@ struct ShotRow: View {
     let shot: RecceShot
     var body: some View {
         HStack(spacing: 12) {
-            if let first = shot.references.sorted(by: { $0.date < $1.date }).first, let img = ImageLoader.load(first.fileURL) {
-                Image(platformImage: img).resizable().scaledToFill().frame(width: 64, height: 40).clipped()
+            // The best photo cut to the shot's frame for its current settings.
+            if let ref = shot.bestReference, let size = ReferenceImages.photoSize(ref.fileURL) {
+                let crop = shot.crop(of: ref)
+                CroppedReferenceImage(request: ReferenceImages.request(ref, shot: shot, maxSide: 320),
+                                      aspect: CGFloat(min(max(crop.aspect(photoWidth: Int(size.width), photoHeight: Int(size.height)), 0.2), 6)))
+                    .frame(width: 64, height: 40)
+                    .background(ReferenceImages.padding)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             } else {
                 RoundedRectangle(cornerRadius: 4).fill(.quaternary).frame(width: 64, height: 40)

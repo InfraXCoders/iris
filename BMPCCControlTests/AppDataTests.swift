@@ -115,6 +115,8 @@ final class AppDataTests: XCTestCase {
         let url = try ReportPDF.make(for: session)
         let pdf = try XCTUnwrap(CGPDFDocument(url as CFURL))
         XCTAssertEqual(pdf.numberOfPages, ReportPDF.pageCount(for: session))
-        XCTAssertEqual(pdf.numberOfPages, 3)   // summary + 1 shot + notes
+        XCTAssertEqual(pdf.numberOfPages, 2)   // shot list (1 card) + notes
+        // With frame guides: same pages.
+        XCTAssertEqual(try XCTUnwrap(CGPDFDocument(try ReportPDF.make(for: session, frameGuides: true) as CFURL)).numberOfPages, 2)
     }
 }

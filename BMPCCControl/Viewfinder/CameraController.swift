@@ -30,6 +30,10 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var fovIsMeasured = false
     /// Where `baseLongSideFov` comes from (shown in the viewfinder's status chip).
     @Published private(set) var fovSource: PhoneOptics.Source = .assumed
+    /// The angle the camera itself reports across the long side (nil when it reports nothing usable).
+    @Published private(set) var reportedFov: Double?
+    /// Where this camera's own calibration is saved (one per camera type, e.g. the triple camera or the wide lens).
+    @Published private(set) var calibrationKey = ""
     /// Multi-lens cameras: the zoom at which each lens takes over, e.g. [(1, "Ultra-wide"), (2, "Main"), (6, "Tele")].
     @Published private(set) var lensStops: [(zoom: Double, name: String)] = []
     /// Manual exposure (for matching the cinema camera's exposure).
@@ -175,9 +179,17 @@ final class CameraController: NSObject, ObservableObject {
         }
         // Auto-calibration: the angle the camera reports for its active format, with a 70° fallback.
         let checked = PhoneOptics.checked(fov > 0 ? fov : nil)
+        reportedFov = checked.source == .reported ? checked.fov : nil
         baseLongSideFov = checked.fov
         fovSource = checked.source
         fovIsMeasured = checked.source == .reported
+        // The user's own measurement (Calibrate phone) wins over the reported angle.
+        calibrationKey = Self.calibrationKey(dev)
+        let measured = UserDefaults.standard.double(forKey: calibrationKey)
+        if measured > 0 {
+            baseLongSideFov = measured
+            fovSource = .manual
+        }
         minZoom = Double(dev.minAvailableVideoZoomFactor)
         maxZoom = min(Double(dev.maxAvailableVideoZoomFactor), 15)
         zoom = Double(dev.videoZoomFactor)
@@ -221,6 +233,27 @@ final class CameraController: NSObject, ObservableObject {
     /// Mac: re-read the FOV setting after the user changes it.
     func reloadMacFov() {
         if let d = device { readGeometry(d) }
+    }
+
+    /// Re-reads the angle after a calibration is saved or removed.
+    func reloadCalibration() {
+        if let d = device { readGeometry(d) }
+    }
+
+    /// The settings key for a camera's measured angle (across the long side, at zoom 1).
+    static func calibrationKey(_ dev: AVCaptureDevice) -> String { "fovCalibration.\(dev.deviceType.rawValue)" }
+
+    /// Saves (or with nil, removes) the measured angle for the camera in use.
+    func saveCalibration(_ longSideFovAtZoom1: Double?) {
+        guard !calibrationKey.isEmpty else { return }
+        if let v = longSideFovAtZoom1 { UserDefaults.standard.set(v, forKey: calibrationKey) }
+        else { UserDefaults.standard.removeObject(forKey: calibrationKey) }
+        reloadCalibration()
+    }
+
+    /// True when any camera on this phone has a saved calibration (shown on the home screen).
+    static var anyCalibration: Bool {
+        UserDefaults.standard.dictionaryRepresentation().keys.contains { $0.hasPrefix("fovCalibration.") }
     }
 
     // MARK: zoom

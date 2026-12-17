@@ -78,7 +78,7 @@ struct ShotDetailView: View {
                 if refs.isEmpty {
                     Text("Capture frames from the viewfinder; they're saved here with the frame lines.").foregroundStyle(.secondary)
                 }
-                ForEach(refs) { ref in ReferenceThumbnail(reference: ref) }
+                ForEach(refs) { ref in ReferencePhoto(reference: ref, shot: shot) }
                     .onDelete { idx in
                         for i in idx {
                             try? FileManager.default.removeItem(at: refs[i].fileURL)
@@ -110,6 +110,8 @@ struct ShotDetailView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
         .navigationTitle("Shot \(shot.shotNumber)")
         .viewfinderCover(shot: $viewfinderShot)
         .sheet(isPresented: $showNote) {
@@ -202,27 +204,108 @@ struct FramingSection: View {
     }
 }
 
-struct ReferenceThumbnail: View {
+/// A reference photo: cut to the shot's frame for its current settings ("Frame"), or the whole photo with the frame
+/// drawn on it ("Full photo"); neutral or through the shot's LUT. Under it: when it was taken, the settings then, how
+/// exact the frame is and where the crop comes from.
+struct ReferencePhoto: View {
     let reference: ShotReference
+    let shot: RecceShot
+    @State private var showCrop = true
+    @State private var graded = true
+    @State private var full: CGImage?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let img = ImageLoader.load(reference.fileURL) {
-                Image(platformImage: img).resizable().scaledToFit()
-                    .overlay {
-                        GeometryReader { geo in
-                            if let x = reference.frameX, let y = reference.frameY, let w = reference.frameWidth, let h = reference.frameHeight {
-                                Rectangle().stroke(Theme.frameLine, lineWidth: 2)
-                                    .frame(width: geo.size.width * w, height: geo.size.height * h)
-                                    .position(x: geo.size.width * (x + w / 2), y: geo.size.height * (y + h / 2))
-                            }
+        let crop = shot.crop(of: reference)
+        let lutId = graded ? shot.lut : nil
+        VStack(alignment: .leading, spacing: 6) {
+            if let size = ReferenceImages.photoSize(reference.fileURL) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        SetupChip(text: "Frame", selected: showCrop) { showCrop = true }
+                        SetupChip(text: "Full photo", selected: !showCrop) { showCrop = false }
+                        if let id = shot.lut {
+                            SetupChip(text: "Neutral", selected: !graded) { graded = false }.padding(.leading, 8)
+                            SetupChip(text: LutLibrary.shared.name(id) ?? "Graded", selected: graded) { graded = true }
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                if showCrop {
+                    let aspect = min(max(crop.aspect(photoWidth: Int(size.width), photoHeight: Int(size.height)), 0.2), 6)
+                    CroppedReferenceImage(request: ReferenceImages.request(reference, shot: shot, maxSide: 1600, lutId: lutId),
+                                          aspect: CGFloat(aspect))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    PhotoInFrame(image: full.map { Image(decorative: $0, scale: 1) }, pixelSize: size,
+                                 frame: crop.basis == .noFrame ? nil : crop.frame, lineWidth: 2)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .task(id: "\(reference.fileName)|\(lutId ?? "-")") {
+                            let url = reference.fileURL, input = LutFiles.input(lutId)
+                            full = await Task.detached(priority: .userInitiated) {
+                                ReferenceImages.full(url, maxSide: 2000, lutId: lutId, input: input)
+                            }.value
+                        }
+                }
             } else {
                 Label("Photo not on this device (\(reference.fileName))", systemImage: "photo.badge.exclamationmark")
                     .foregroundStyle(.secondary)
             }
-            Text(reference.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+            Text(caption(crop)).font(.caption).foregroundStyle(.secondary)
         }
+        .buttonStyle(.plain)
+    }
+
+    private func caption(_ crop: ReferenceCrop.Result) -> String {
+        let settings = [reference.cameraId.flatMap { Catalog.camera(id: $0)?.model }, reference.focalLength, reference.aspectRatio]
+            .compactMap { $0 }.joined(separator: " · ")
+        let exact: String? = reference.calibrated.map { $0 ? "calibrated frame" : "approximate frame" }
+        return [reference.date.formatted(date: .abbreviated, time: .shortened), settings.isEmpty ? nil : settings, exact,
+                ReferenceImages.basisText(reference, shot: shot, crop: crop)]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+/// A reference photo with its saved frame (PDF). See `PhotoInFrame`.
+struct FramedPhoto: View {
+    let image: PlatformImage
+    let reference: ShotReference
+    var lineWidth: CGFloat = 1.5
+
+    var body: some View {
+        let frame = (reference.frameX != nil) ? ReferenceCrop.savedFrame(reference.cropPhoto) : nil
+        PhotoInFrame(image: Image(platformImage: image), pixelSize: image.size, frame: frame, lineWidth: lineWidth)
+    }
+}
+
+/// A photo with a frame drawn on it. The canvas covers both the photo and the frame, so a frame wider than the
+/// phone could see shows the photo inside it with the part the phone couldn't see drawn dark (Android's ReferenceCanvas).
+struct PhotoInFrame: View {
+    /// nil while loading.
+    let image: Image?
+    let pixelSize: CGSize
+    /// Fractions of the photo (may extend past 0...1); nil = no frame.
+    let frame: ScreenRect?
+    var lineWidth: CGFloat = 1.5
+
+    var body: some View {
+        let c = ReferenceCanvas.of(frameX: frame?.x, frameY: frame?.y, frameWidth: frame?.width, frameHeight: frame?.height)
+        let aspect: CGFloat = pixelSize.height > 0
+            ? (pixelSize.width * CGFloat(c.widthInPhotos)) / (pixelSize.height * CGFloat(c.heightInPhotos)) : 1
+        ReferenceImages.padding
+            .aspectRatio(aspect, contentMode: .fit)
+            .overlay {
+                GeometryReader { geo in
+                    let W = geo.size.width, H = geo.size.height
+                    if let image {
+                        image.resizable()
+                            .frame(width: W * CGFloat(c.photo.width), height: H * CGFloat(c.photo.height))
+                            .position(x: W * CGFloat(c.photo.midX), y: H * CGFloat(c.photo.midY))
+                    }
+                    if let f = c.frame {
+                        Rectangle().stroke(Theme.frameLine, lineWidth: lineWidth)
+                            .frame(width: W * CGFloat(f.width), height: H * CGFloat(f.height))
+                            .position(x: W * CGFloat(f.midX), y: H * CGFloat(f.midY))
+                    }
+                }
+            }
     }
 }

@@ -171,7 +171,11 @@ struct SunARView: View {
                 ZStack {
                     Color.black
                     CameraPreview(controller: camera)
-                    SkyOverlay(tracker: tracker, size: geo.size, formatAspect: camera.formatAspect, longSideFov: camera.baseLongSideFov,
+                    let landscape = geo.size.width > geo.size.height
+                    SkyOverlay(tracker: tracker,
+                               video: Monitor.aspectFill(contentAspect: landscape ? camera.formatAspect : 1 / camera.formatAspect,
+                                                         width: Double(geo.size.width), height: Double(geo.size.height)),
+                               view: RecceKit.PreviewView.fromFormat(longSideFov: camera.baseLongSideFov, longOverShort: camera.formatAspect, portrait: !landscape),
                                zoom: camera.zoom, path: path, time: time, latitude: latitude, longitude: longitude, skyline: skyline)
                     Canvas { ctx, size in
                         let c = CGPoint(x: size.width / 2, y: size.height / 2), l: CGFloat = 16
@@ -324,12 +328,12 @@ struct SunARView: View {
     }
 }
 
-/// Day path, hour marks, sun disc, horizon compass points and the skyline, projected with the live orientation.
-private struct SkyOverlay: View {
+/// Day path, hour marks, sun disc, horizon compass points and the skyline, projected with the live orientation onto
+/// the camera picture where it is drawn (`video`, seeing `view` at zoom 1). Used by Sun AR and the viewfinder's Sun.
+struct SkyOverlay: View {
     @ObservedObject var tracker: PoseTracker
-    let size: CGSize
-    let formatAspect: Double
-    let longSideFov: Double
+    let video: ScreenRect
+    let view: RecceKit.PreviewView
     let zoom: Double
     let path: [SunPlan.Sample]
     let time: Date
@@ -338,9 +342,6 @@ private struct SkyOverlay: View {
     let skyline: [SkyPoint]
 
     var body: some View {
-        let landscape = size.width > size.height
-        let video = Monitor.aspectFill(contentAspect: landscape ? formatAspect : 1 / formatAspect, width: Double(size.width), height: Double(size.height))
-        let view = RecceKit.PreviewView.fromFormat(longSideFov: longSideFov, longOverShort: formatAspect, portrait: !landscape)
         let th = Optics.halfTan(view.horizontalFov) / max(zoom, 0.1)
         let tv = Optics.halfTan(view.verticalFov) / max(zoom, 0.1)
         let pose = tracker.pose

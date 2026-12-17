@@ -10,58 +10,102 @@ struct RootView: View {
     @Query(sort: \RecceSession.modified, order: .reverse) private var sessions: [RecceSession]
     @State private var viewfinderShot: RecceShot?
     @State private var alert: String?
+    @State private var shooting = false
+    @ObservedObject private var link = CameraLink.shared
 
     var body: some View {
+        let last = RecceChoice.last()
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        (Text("BMPCC ").foregroundColor(.white) + Text("CTRL").foregroundColor(Theme.blue))
-                            .font(.system(size: 26, weight: .bold, design: .monospaced))
+                        (Text("BMPCC ").foregroundColor(Theme.text) + Text("CTRL").foregroundColor(Theme.accent))
+                            .font(.system(size: 20, weight: .semibold, design: .monospaced)).tracking(1)
                         Spacer()
-                        Text("No camera").font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                    Text("Choose how you want to work today.").font(.subheadline).foregroundStyle(.white.opacity(0.85))
-                        .padding(.top, 30).padding(.bottom, 22)
-                    ModeCard(symbol: "camera", title: "Shoot mode",
-                             text: "Bluetooth control of your camera is coming in the next update.", highlighted: true)
-                        .opacity(0.6)
-                    Button { quickRecce() } label: {
-                        ModeCard(symbol: "viewfinder", title: "Recce mode",
-                                 text: "Live camera with your cinema camera's frame lines. Change camera, lens and frame on screen.")
-                    }
-                    .buttonStyle(.plain).padding(.top, 14)
-                    if let recent = sessions.first {
-                        let frames = recent.scenes.reduce(0) { $0 + $1.shots.reduce(0) { $0 + $1.references.count } }
-                        NavigationLink { SessionDetailView(session: recent) } label: {
-                            Text("Recent: Project “\(recent.projectName)” · \(frames) frame\(frames == 1 ? "" : "s")")
-                                .font(.caption).foregroundStyle(.white.opacity(0.85)).frame(maxWidth: .infinity).padding(.vertical, 10)
+                        Button { shooting = true } label: {
+                            HStack(spacing: 8) {
+                                Circle().fill(link.isConnected ? Color(red: 0.2, green: 0.78, blue: 0.35) : Color(white: 0.34)).frame(width: 7, height: 7)
+                                Text(link.isConnected ? (link.cameraName ?? "Camera") : "No camera")
+                                    .font(.system(size: 12, weight: .medium)).foregroundStyle(link.isConnected ? Theme.text : Theme.secondary).lineLimit(1)
+                            }
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                    } else { Spacer().frame(height: 14) }
-                    NavigationLink { SunPlannerView() } label: {
-                        ModeCard(symbol: "sun.max.fill", title: "Sun planner", text: "Where the sun and shadows fall at any time, on the live camera too.")
                     }
-                    .buttonStyle(.plain)
-                    Text("LIBRARY & TOOLS").font(.caption2.monospaced()).tracking(1.5).foregroundStyle(Theme.muted)
-                        .padding(.top, 36).padding(.bottom, 10)
+                    Text(Date.now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)).uppercased())
+                        .font(Theme.caps()).tracking(2).foregroundStyle(Theme.label)
+                        .padding(.top, 34)
+                    Text("What are we\nshooting today?")
+                        .font(.system(size: 30, weight: .semibold)).tracking(-0.5).foregroundStyle(Theme.text)
+                        .padding(.top, 8)
+
+                    Button { quickRecce() } label: { RecceHero(choice: last) }
+                        .buttonStyle(.plain).padding(.top, 26)
+
+                    HStack(spacing: 12) {
+                        NavigationLink { SunPlannerView() } label: {
+                            HomeTile(symbol: "sun.max", tint: Theme.sunGold, title: "Sun planner", detail: "Sun path, shadows, AR")
+                        }
+                        .buttonStyle(.plain)
+                        Button { shooting = true } label: {
+                            HomeTile(symbol: "video", tint: Theme.accent, title: "Shoot",
+                                     detail: link.isConnected ? (link.cameraName ?? "Connected") : "Bluetooth camera control")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 12)
+
+                    HStack {
+                        Text("RECENT").font(Theme.caps()).tracking(2).foregroundStyle(Theme.label)
+                        Spacer()
+                        NavigationLink { RecceListView() } label: { Text("All recces").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.accent) }
+                    }
+                    .padding(.top, 26)
+                    if let recent = sessions.first {
+                        NavigationLink { SessionDetailView(session: recent) } label: { RecentRow(session: recent) }
+                            .buttonStyle(.plain).padding(.top, 10)
+                    } else {
+                        Text("No recces yet. Tap Recce to start one.").font(.footnote).foregroundStyle(Theme.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(14).card().padding(.top, 10)
+                    }
+
+                    Text("LIBRARY").font(Theme.caps()).tracking(2).foregroundStyle(Theme.label).padding(.top, 22)
                     FlowLayout(spacing: 8) {
                         NavigationLink { RecceListView() } label: { ToolLink(text: "My recces · \(sessions.count)") }
-                        NavigationLink { LibraryView(tab: .lenses) } label: { ToolLink(text: "Lenses · \(Catalog.lenses.count)") }
-                        NavigationLink { LibraryView(tab: .cameras) } label: { ToolLink(text: "Cameras · \(Catalog.cameras.count)") }
-                        NavigationLink { CoverageView() } label: { ToolLink(text: "Lens coverage") }
+                        NavigationLink { LibraryView(tab: .lenses) } label: { ToolLink(text: "Lenses") }
+                        NavigationLink { LibraryView(tab: .cameras) } label: { ToolLink(text: "Cameras") }
+                        NavigationLink { CoverageView() } label: { ToolLink(text: "Coverage") }
+                        NavigationLink { RecceMapView() } label: { ToolLink(text: "Recce map") }
+                        NavigationLink { PhoneInfoView() } label: { ToolLink(text: "Phone info") }
+                        #if os(iOS)
+                        NavigationLink { CalibrateView() } label: { ToolLink(text: CameraController.anyCalibration ? "Phone calibrated ✓" : "Calibrate phone") }
+                        #endif
                     }
-                    .buttonStyle(.plain)
-                    Text(versionText).font(.caption2.monospaced()).foregroundStyle(Theme.muted)
+                    .buttonStyle(.plain).padding(.top, 10)
+
+                    Text(versionText).font(Theme.number(10)).foregroundStyle(Color(white: 0.42))
                         .frame(maxWidth: .infinity).padding(.top, 28)
                 }
                 .padding(.horizontal, 20).padding(.vertical, 16)
             }
-            .background(Theme.navy.ignoresSafeArea())
+            .background(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    Theme.background
+                    RadialGradient(colors: [Theme.accent.opacity(0.16), .clear], center: .center, startRadius: 0, endRadius: 210)
+                        .frame(width: 420, height: 320).offset(x: -80, y: -120)
+                }
+                .ignoresSafeArea()
+            }
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .viewfinderCover(shot: $viewfinderShot)
+            #if os(iOS)
+            .fullScreenCover(isPresented: $shooting) { ShootEntryView() }
+            #else
+            .sheet(isPresented: $shooting) { ShootEntryView().frame(minWidth: 700, minHeight: 600) }
+            #endif
             .alert(alert ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) {
                 Button("OK", role: .cancel) {}
             }
@@ -88,33 +132,92 @@ struct RootView: View {
     }
 }
 
-/// A large mode card on the home screen.
-struct ModeCard: View {
-    let symbol: String
-    let title: String
-    let text: String
-    var highlighted = false
+/// The Recce card: a small picture of the frame lines for the last setup, and the way in.
+struct RecceHero: View {
+    let choice: RecceChoice
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(Theme.blue).padding(.bottom, 6)
-            Text(title).font(.system(size: 22, weight: .bold)).foregroundStyle(Theme.ink)
-            Text(text).font(.footnote).foregroundStyle(Theme.ink.opacity(0.85)).multilineTextAlignment(.leading)
+        ZStack(alignment: .bottomLeading) {
+            LinearGradient(colors: [Color(red: 0.165, green: 0.106, blue: 0.094), Color(red: 0.071, green: 0.063, blue: 0.078), Color(red: 0.043, green: 0.043, blue: 0.055)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            GeometryReader { g in
+                let w = g.size.width - 44
+                let h = min(w / max(ShotPresets.aspectValue(choice.aspect) ?? 1.78, 0.5), 96)
+                ZStack(alignment: .topLeading) {
+                    Rectangle().fill(Color.black.opacity(0.55)).frame(width: w, height: 26).offset(x: 22, y: 14)
+                    Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 1.5).frame(width: w, height: h).offset(x: 22, y: 40)
+                    Text("≈ \(ShotPresets.focalText(choice.focal)) · \(choice.aspect)").font(Theme.number(10)).foregroundStyle(.white.opacity(0.85))
+                        .offset(x: 28, y: 46)
+                }
+            }
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Recce").font(.system(size: 22, weight: .semibold)).foregroundStyle(Theme.text)
+                    Text("Live frame lines · \(QuickRecce.shortName(choice.camera)) · \(QuickRecce.setName(choice.lens))")
+                        .font(.system(size: 13)).foregroundStyle(Color(white: 0.73)).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.right").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).background(Theme.accent, in: Circle())
+            }
+            .padding(20)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 210)
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.hairline, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 22))
+    }
+}
+
+/// A small tile on the home screen (Sun planner, Shoot).
+struct HomeTile: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let detail: String
+    var dashed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 20)).foregroundStyle(tint)
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(dashed ? Color(white: 0.71) : Theme.text)
+            Text(detail).font(Theme.number(11)).foregroundStyle(Theme.label).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
         .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(highlighted ? Theme.blue : .clear, lineWidth: 2))
-        .contentShape(Rectangle())
+        .background(dashed ? Color(red: 0.059, green: 0.059, blue: 0.071) : Theme.surface, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(dashed ? 0.12 : 0.07), style: StrokeStyle(lineWidth: 1, dash: dashed ? [4, 4] : [])))
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+/// The last recce on the home screen.
+struct RecentRow: View {
+    let session: RecceSession
+    var body: some View {
+        HStack(spacing: 14) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(LinearGradient(colors: [Color(red: 0.23, green: 0.165, blue: 0.133), Color(red: 0.082, green: 0.082, blue: 0.1)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 64, height: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.projectName).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text("\(session.locationName) · \(session.shotCount) shot\(session.shotCount == 1 ? "" : "s")").font(.system(size: 12)).foregroundStyle(Theme.secondary).lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(white: 0.43))
+        }
+        .padding(12)
+        .card()
+        .contentShape(RoundedRectangle(cornerRadius: 16))
     }
 }
 
 struct ToolLink: View {
     let text: String
     var body: some View {
-        Text(text).font(.footnote).foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .overlay(Capsule().stroke(Color(red: 0.23, green: 0.33, blue: 0.57), lineWidth: 1))
+        Text(text).font(.system(size: 13, weight: .medium)).foregroundStyle(Color(white: 0.89))
+            .padding(.horizontal, 14).frame(height: 34)
+            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
             .contentShape(Capsule())
     }
 }
@@ -180,8 +283,13 @@ struct RecceListView: View {
             }
         }
         .searchable(text: $filters.query, prompt: "Projects, places, scenes, shot and voice notes")
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
         .navigationTitle("My recces")
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink { RecceMapView() } label: { Image(systemName: "map") }.accessibilityLabel("Map of recces")
+            }
             ToolbarItem(placement: .primaryAction) { Button { showNewSession = true } label: { Image(systemName: "plus") } }
         }
         .sheet(isPresented: $showNewSession) { NewSessionSheet() }
@@ -272,6 +380,13 @@ struct NewSessionSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Create") { create() } }
             }
             .onAppear { if saveLocation { locator.request() } }
+            .onChange(of: locator.location) { _, loc in
+                guard let loc, location.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                Task {
+                    if let name = await Places.name(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude),
+                       location.trimmingCharacters(in: .whitespaces).isEmpty { location = name }
+                }
+            }
             .onChange(of: saveLocation) { _, on in if on { locator.request() } }
         }
         #if os(macOS)

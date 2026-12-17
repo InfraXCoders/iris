@@ -21,6 +21,7 @@ settings:
     INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Voice notes are turned into text so they can be sorted and added to the report.
     INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Your location is saved with the recce and used for sunrise, sunset and golden hour.
     INFOPLIST_KEY_NSLocationUsageDescription: Your location is saved with the recce and used for sunrise, sunset and golden hour.
+    INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Shoot mode connects to your Blackmagic camera over Bluetooth to control it.
 targets:
   BMPCCControl-iOS:
     type: application
@@ -95,6 +96,8 @@ schemes:
         BMPCCControl-iOS: all
     run:
       config: Debug
+      # Xcode's Metal frame capture crashes Core Image on A13 phones (iPhone SE 2nd gen, iPhone 11) when run from Xcode.
+      enableGPUFrameCaptureMode: disabled
     test:
       config: Debug
       targets: [BMPCCControl-iOSTests]

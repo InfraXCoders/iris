@@ -190,8 +190,26 @@ public struct ShotReferenceDoc: Codable, Equatable, Sendable {
     public var shotId: String
     public var filePath: String
     public var timestamp: Int64
-    public init(id: String, shotId: String, filePath: String, timestamp: Int64) {
+    // Shared with the Android app (optional, so older files still read): where the frame was in the photo
+    // (fractions; a frame wider than the photo goes past 0...1) and the shot's settings when it was taken.
+    public var frameX: Double?
+    public var frameY: Double?
+    public var frameWidth: Double?
+    public var frameHeight: Double?
+    public var cameraId: String?
+    public var sensorModeId: String?
+    public var lensId: String?
+    public var focalLength: String?
+    public var aspectRatio: String?
+    public var calibrated: Bool?
+    public init(id: String, shotId: String, filePath: String, timestamp: Int64,
+                frameX: Double? = nil, frameY: Double? = nil, frameWidth: Double? = nil, frameHeight: Double? = nil,
+                cameraId: String? = nil, sensorModeId: String? = nil, lensId: String? = nil,
+                focalLength: String? = nil, aspectRatio: String? = nil, calibrated: Bool? = nil) {
         self.id = id; self.shotId = shotId; self.filePath = filePath; self.timestamp = timestamp
+        self.frameX = frameX; self.frameY = frameY; self.frameWidth = frameWidth; self.frameHeight = frameHeight
+        self.cameraId = cameraId; self.sensorModeId = sensorModeId; self.lensId = lensId
+        self.focalLength = focalLength; self.aspectRatio = aspectRatio; self.calibrated = calibrated
     }
 }
 

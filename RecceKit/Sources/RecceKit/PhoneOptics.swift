@@ -8,12 +8,14 @@ public enum PhoneOptics {
         case reported, manual, assumed
         public var label: String {
             switch self {
-            case .reported: return "Auto-calibrated (reported by the camera)"
+            case .reported: return "Approximate: reported by the camera (calibrate for accurate framing)"
             case .manual: return "Calibrated by you"
-            case .assumed: return "Assumed 70° (the camera reports nothing usable)"
+            case .assumed: return "Approximate: assumed 70° (the camera reports nothing usable; calibrate)"
             }
         }
-        public var short: String { switch self { case .reported: return "Auto-calibrated"; case .manual: return "Calibrated"; case .assumed: return "FOV assumed 70°" } }
+        public var short: String { switch self { case .reported: return "Approximate"; case .manual: return "Calibrated"; case .assumed: return "Approx. 70° assumed" } }
+        /// Only a measured angle counts as calibrated (as on Android): otherwise frame lines are approximate.
+        public var calibrated: Bool { self == .manual }
     }
 
     public static let defaultFov = 70.0

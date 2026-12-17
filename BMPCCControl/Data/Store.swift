@@ -58,7 +58,10 @@ enum RecceExport {
                             subjectMovement: shot.subjectMovement, estimatedDistance: shot.estimatedDistance,
                             notes: shot.notes,
                             references: shot.references.sorted { $0.date < $1.date }.map {
-                                ShotReferenceDoc(id: $0.id, shotId: shot.id, filePath: $0.fileName, timestamp: RecceJSON.millis($0.date))
+                                ShotReferenceDoc(id: $0.id, shotId: shot.id, filePath: $0.fileName, timestamp: RecceJSON.millis($0.date),
+                                                 frameX: $0.frameX, frameY: $0.frameY, frameWidth: $0.frameWidth, frameHeight: $0.frameHeight,
+                                                 cameraId: $0.cameraId, sensorModeId: $0.sensorModeId, lensId: $0.lensId,
+                                                 focalLength: $0.focalLength, aspectRatio: $0.aspectRatio, calibrated: $0.calibrated)
                             },
                             analysis: nil,
                             markers: shot.markers.map {
@@ -149,6 +152,9 @@ enum RecceExport {
                 for r in d.references {
                     let ref = ShotReference(id: r.id, fileName: URL(fileURLWithPath: r.filePath).lastPathComponent,
                                             date: RecceJSON.date(r.timestamp))
+                    ref.frameX = r.frameX; ref.frameY = r.frameY; ref.frameWidth = r.frameWidth; ref.frameHeight = r.frameHeight
+                    ref.cameraId = r.cameraId; ref.sensorModeId = r.sensorModeId; ref.lensId = r.lensId
+                    ref.focalLength = r.focalLength; ref.aspectRatio = r.aspectRatio; ref.calibrated = r.calibrated
                     context.insert(ref)
                     ref.shot = shot
                 }

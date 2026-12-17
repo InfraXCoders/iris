@@ -111,7 +111,7 @@ struct RecceSetupSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    Text(subtitle).font(.subheadline).foregroundStyle(Theme.label)
                     if !kits.isEmpty { kitSection }
                     cameraSection
                     lensSection
@@ -126,13 +126,14 @@ struct RecceSetupSheet: View {
                         onDone(choice)
                         dismiss()
                     } label: {
-                        Text(button).font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14)).foregroundStyle(.white)
+                        Text(button).font(.system(size: 16, weight: .bold)).frame(maxWidth: .infinity).frame(height: 54)
+                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(.white)
                     }
                     .buttonStyle(.plain).padding(.top, 10)
                 }
                 .padding(.horizontal, 18).padding(.bottom, 20)
             }
+            .background(Color(red: 0.067, green: 0.067, blue: 0.078).ignoresSafeArea())
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.large)
@@ -244,7 +245,8 @@ struct RecceSetupSheet: View {
             FlowLayout(spacing: 8) {
                 let frames = QuickRecce.frames.contains(choice.aspect) ? QuickRecce.frames : QuickRecce.frames + [choice.aspect]
                 ForEach(frames, id: \.self) { a in
-                    SetupChip(text: a, selected: a == choice.aspect) { choice.aspect = a }
+                    Button { choice.aspect = a } label: { FrameShapeChip(aspect: a, selected: a == choice.aspect) }
+                        .buttonStyle(.plain)
                 }
                 Menu {
                     ForEach(ShotPresets.aspectRatios.filter { !QuickRecce.frames.contains($0) }, id: \.self) { a in
@@ -255,8 +257,18 @@ struct RecceSetupSheet: View {
         }
     }
 
+    /// "1 · Camera" → a red "01" and "CAMERA" in small capitals; other labels in small capitals.
     private func stepLabel(_ text: String) -> some View {
-        Text(text.uppercased()).font(.caption.monospaced().weight(.semibold)).foregroundStyle(.secondary).padding(.top, 14)
+        let parts = text.components(separatedBy: " · ")
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if parts.count == 2, let n = Int(parts[0]) {
+                Text(String(format: "%02d", n)).font(Theme.number(12, .semibold)).foregroundStyle(Theme.accent)
+                Text(parts[1].uppercased()).font(Theme.caps()).tracking(2).foregroundStyle(Theme.label)
+            } else {
+                Text(text.uppercased()).font(Theme.caps()).tracking(2).foregroundStyle(Theme.label)
+            }
+        }
+        .padding(.top, 18)
     }
 
     // MARK: actions
@@ -289,10 +301,31 @@ struct SetupChipLabel: View {
     let text: String
     let selected: Bool
     var body: some View {
-        Text(text).font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(selected ? Theme.accent : Color.white.opacity(0.1), in: Capsule())
-            .foregroundStyle(.white)
+        Text(text).font(.system(size: 13, weight: selected ? .bold : .medium))
+            .padding(.horizontal, 14).frame(height: 36)
+            .background(selected ? Theme.accent : Color.clear, in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(selected ? 0 : 0.14), lineWidth: 1))
+            .foregroundStyle(selected ? Color.white : Color(white: 0.89))
+            .contentShape(Capsule())
+    }
+}
+
+/// A frame choice drawn as its shape, with its name under it.
+struct FrameShapeChip: View {
+    let aspect: String
+    let selected: Bool
+    var body: some View {
+        let a = min(max(ShotPresets.aspectValue(aspect) ?? 1.78, 0.5), 3)
+        let w: CGFloat = a >= 1.33 ? 34 : 24
+        VStack(spacing: 5) {
+            Rectangle().stroke(lineWidth: 1.5).frame(width: w, height: w / CGFloat(a))
+            Text(aspect.replacingOccurrences(of: ":1", with: "")).font(Theme.number(11, selected ? .semibold : .medium))
+        }
+        .frame(width: 58, height: 54)
+        .background(selected ? Theme.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? Theme.accent : Color.white.opacity(0.12), lineWidth: selected ? 1.5 : 1))
+        .foregroundStyle(selected ? Theme.accentSoft : Color(white: 0.85))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 

@@ -105,14 +105,29 @@ public enum Monitor {
                     verticalFov: Optics.fov(fromHalfTan: Optics.halfTan(view.verticalFov) * area.height / video.height))
     }
 
+    /// Where to draw the cinema frame, and the phone zoom. `picture` is set when the frame is wider than the phone can
+    /// see (Cadrage-style): the whole camera picture is then drawn smaller, centred inside the frame, at its true size
+    /// relative to it; the rest of the frame is the part the phone can't see (drawn dark). nil = the picture fills the
+    /// screen as usual and the frame is a mask over it.
     public struct Layout: Equatable, Sendable {
         public var zoom: Double
         public var lines: FrameLines
         public var frame: ScreenRect
+        public var picture: ScreenRect?
+        public init(zoom: Double, lines: FrameLines, frame: ScreenRect, picture: ScreenRect? = nil) {
+            self.zoom = zoom; self.lines = lines; self.frame = frame; self.picture = picture
+        }
+        /// Share of the frame's width and height the phone picture covers (1 = all of it).
+        public var coverage: (width: Double, height: Double) {
+            guard let p = picture, frame.width > 0, frame.height > 0 else { return (1, 1) }
+            return (min(p.width / frame.width, 1), min(p.height / frame.height, 1))
+        }
     }
 
     /// Zoom the phone so the cinema frame fills `area` (with `margin`: 1.0 = edge to edge), then where to draw it.
     /// `view` is the phone's view of the whole `video` at zoom 1. With `fixedZoom` the zoom is not changed.
+    /// A frame wider than the phone sees keeps its shape, as large as `area` allows, with the camera picture drawn
+    /// smaller inside it (`Layout.picture`) at the phone's widest zoom.
     public static func layout(reference: ReferenceFrame, view: PreviewView, video: ScreenRect, area: ScreenRect,
                               minZoom: Double, maxZoom: Double, margin: Double = 1, fixedZoom: Double? = nil) -> Layout {
         let areaView = viewAcross(view, video: video, area: area)
@@ -122,7 +137,15 @@ public enum Monitor {
         // Wider than the phone can see: keep the frame's real shape (e.g. 2.39:1), as large as the area allows.
         let scale = 1 / max(lines.widthFraction, lines.heightFraction)
         let fw = area.width * lines.widthFraction * scale, fh = area.height * lines.heightFraction * scale
-        return Layout(zoom: zoom, lines: lines, frame: ScreenRect(x: area.midX - fw / 2, y: area.midY - fh / 2, width: fw, height: fh))
+        let frame = ScreenRect(x: area.midX - fw / 2, y: area.midY - fh / 2, width: fw, height: fh)
+        guard reference.tanHalfH > 0, reference.tanHalfV > 0, zoom > 0 else { return Layout(zoom: zoom, lines: lines, frame: frame) }
+        // The camera picture at its true size inside the frame: on-screen length per unit of tan(half angle) is the
+        // same for both (rectilinear lenses), so picture / frame = tan(phone half angle) / tan(cinema half angle).
+        let perTan = fw / (2 * reference.tanHalfH)
+        let pw = 2 * Optics.halfTan(view.horizontalFov) / zoom * perTan
+        let ph = 2 * Optics.halfTan(view.verticalFov) / zoom * perTan
+        return Layout(zoom: zoom, lines: lines, frame: frame,
+                      picture: ScreenRect(x: frame.midX - pw / 2, y: frame.midY - ph / 2, width: pw, height: ph))
     }
 
     /// A centred area inset by `side` left/right and `bar` top/bottom.
@@ -130,10 +153,42 @@ public enum Monitor {
         ScreenRect(x: side, y: bar, width: max(width - 2 * side, 1), height: max(height - 2 * bar, 1))
     }
 
-    /// Frame position as fractions of the full camera picture (saved with a reference photo).
+    /// Frame position as fractions of the full camera picture (saved with a reference photo). A frame wider than the
+    /// picture keeps its true size (x or y below 0, width or height above 1): the photo is then shown inside it with
+    /// the part the phone couldn't see drawn dark (`ReferenceCanvas`).
     public static func frameInPicture(_ frame: ScreenRect, video: ScreenRect) -> ScreenRect {
-        ScreenRect(x: min(max((frame.x - video.x) / video.width, 0), 1), y: min(max((frame.y - video.y) / video.height, 0), 1),
-                   width: min(frame.width / video.width, 1), height: min(frame.height / video.height, 1))
+        guard video.width > 0, video.height > 0 else { return ScreenRect(x: 0, y: 0, width: 1, height: 1) }
+        let x = (frame.x - video.x) / video.width, y = (frame.y - video.y) / video.height
+        let w = frame.width / video.width, h = frame.height / video.height
+        if w <= 1 + 1e-6 && h <= 1 + 1e-6 {
+            return ScreenRect(x: min(max(x, 0), 1), y: min(max(y, 0), 1), width: min(w, 1), height: min(h, 1))
+        }
+        return ScreenRect(x: x, y: y, width: w, height: h)
+    }
+}
+
+/// Drawing a reference photo with its saved frame (fractions of the photo, see `Monitor.frameInPicture`): the canvas
+/// covers both the photo and the frame, so a frame wider than the phone could see shows the photo inside it with dark
+/// surroundings. All values are fractions of the canvas.
+public struct ReferenceCanvas: Equatable, Sendable {
+    /// Canvas width / height in photo widths / heights.
+    public var widthInPhotos: Double
+    public var heightInPhotos: Double
+    /// Where the photo sits on the canvas (0...1).
+    public var photo: ScreenRect
+    /// Where the frame sits on the canvas (0...1), or nil when none was saved.
+    public var frame: ScreenRect?
+
+    public static func of(frameX: Double?, frameY: Double?, frameWidth: Double?, frameHeight: Double?) -> ReferenceCanvas {
+        guard let fx = frameX, let fy = frameY, let fw = frameWidth, let fh = frameHeight,
+              !fx.isNaN, !fy.isNaN, fw > 0, fh > 0 else {
+            return ReferenceCanvas(widthInPhotos: 1, heightInPhotos: 1, photo: ScreenRect(x: 0, y: 0, width: 1, height: 1), frame: nil)
+        }
+        let l = min(0, fx), t = min(0, fy), r = max(1, fx + fw), b = max(1, fy + fh)
+        let cw = r - l, ch = b - t
+        return ReferenceCanvas(widthInPhotos: cw, heightInPhotos: ch,
+                               photo: ScreenRect(x: -l / cw, y: -t / ch, width: 1 / cw, height: 1 / ch),
+                               frame: ScreenRect(x: (fx - l) / cw, y: (fy - t) / ch, width: fw / cw, height: fh / ch))
     }
 }
 

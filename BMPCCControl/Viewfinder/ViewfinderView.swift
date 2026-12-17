@@ -25,14 +25,22 @@ struct ViewfinderLayout {
     var frame = ScreenRect(x: 0, y: 0, width: 0, height: 0)
     var lines = FrameLines(widthFraction: 1, heightFraction: 1)
     var zoom: Double = 1
-    /// The frame's true size when it is wider than the phone shows (partly off screen).
+    /// The frame's true size when it is wider than the phone shows (partly off screen). Not used since the picture is
+    /// drawn inside wide frames (`picture`); kept for the overlay.
     var trueFrame: ScreenRect?
+    /// Cadrage-style: the whole camera picture drawn smaller inside a frame wider than the phone sees (nil = full screen).
+    var picture: ScreenRect?
+    /// Where the camera picture is drawn: everything placed on the picture uses this.
+    var shown: ScreenRect { picture ?? video }
     var view = RecceKit.PreviewView(horizontalFov: 70, verticalFov: 52)
+    var screenWidth: Double = 0
+    var screenHeight: Double = 0
 
     init() {}
 
     @MainActor init(size: CGSize, reference: ReferenceFrame?, camera: CameraController, margin: Double, fixedZoom: Double?) {
         let w = Double(size.width), h = Double(size.height)
+        screenWidth = w; screenHeight = h
         let landscape = w > h
         let pictureAspect = landscape ? camera.formatAspect : 1 / camera.formatAspect
         #if os(iOS)
@@ -63,14 +71,26 @@ struct ViewfinderLayout {
         var l = layout(controlArea)
         if !l.lines.fits { l = layout(fullArea); area = fullArea }
         lines = l.lines; frame = l.frame; zoom = l.zoom
+        #if os(iOS)
+        picture = l.picture
+        #else
+        // The Mac shows the whole camera picture already: mark the part the frame covers as before.
         if !l.lines.fits {
             let tw = area.width * l.lines.widthFraction, th = area.height * l.lines.heightFraction
             trueFrame = ScreenRect(x: area.midX - tw / 2, y: area.midY - th / 2, width: tw, height: th)
         }
+        #endif
+    }
+
+    /// Share of the frame's width and height the phone picture covers.
+    var coverage: (width: Double, height: Double) {
+        guard let p = picture, frame.width > 0, frame.height > 0 else { return (1, 1) }
+        return (min(p.width / frame.width, 1), min(p.height / frame.height, 1))
     }
 
     var cgFrame: CGRect { CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height) }
     var cgVideo: CGRect { CGRect(x: video.x, y: video.y, width: video.width, height: video.height) }
+    var cgShown: CGRect { CGRect(x: shown.x, y: shown.y, width: shown.width, height: shown.height) }
 }
 
 private let tStops: [Double] = [0.95, 1.0, 1.2, 1.3, 1.4, 1.5, 1.8, 1.9, 2.0, 2.2, 2.4, 2.5, 2.8, 3.5, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0]
@@ -101,6 +121,19 @@ struct ViewfinderView: View {
     @State private var showSetup = false
     @State private var showNotes = false
     @State private var showShot = false
+    #if os(iOS)
+    // Sun on the live picture (as on Android): path, hour marks, sun and skyline for a chosen time.
+    @State private var sunOn = false
+    @State private var sunTime = Date.now
+    @State private var sunLat: Double?
+    @State private var sunLon: Double?
+    @State private var sunNote: String?
+    @State private var sunPickDate = false
+    @State private var sunOffset = CompassCorrection.offset
+    // Not observed here: only the sky overlay redraws with the sensors.
+    @State private var tracker = PoseTracker()
+    @StateObject private var locator = LocationProvider()
+    #endif
     @State private var showExposure = false
     @State private var flash = false
     @State private var message: String?
@@ -138,10 +171,19 @@ struct ViewfinderView: View {
             let picture = pictureSettings(layout, width: Double(geo.size.width))
             ZStack {
                 Color.black
+                // The camera picture: the whole screen, or (frame wider than the phone sees) smaller inside the frame.
                 CameraPreview(controller: camera)
+                    .frame(width: layout.picture.map { CGFloat($0.width) } ?? geo.size.width,
+                           height: layout.picture.map { CGFloat($0.height) } ?? geo.size.height)
+                    .position(x: layout.picture.map { CGFloat($0.midX) } ?? geo.size.width / 2,
+                              y: layout.picture.map { CGFloat($0.midY) } ?? geo.size.height / 2)
                 #if os(iOS)
                 if picture.drawsPicture && camera.status == .running {
                     LivePictureView(feed: camera.feed).allowsHitTesting(false)
+                        .frame(width: layout.picture.map { CGFloat($0.width) } ?? geo.size.width,
+                               height: layout.picture.map { CGFloat($0.height) } ?? geo.size.height)
+                        .position(x: layout.picture.map { CGFloat($0.midX) } ?? geo.size.width / 2,
+                                  y: layout.picture.map { CGFloat($0.midY) } ?? geo.size.height / 2)
                 }
                 #endif
                 FrameOverlay(layout: layout, locked: locked, showThirds: showThirds, showCenter: showCenter, showSafe: showSafe,
@@ -149,6 +191,7 @@ struct ViewfinderView: View {
                              markers: shot.markers)
                     .allowsHitTesting(false)
                 extraOverlays(layout).allowsHitTesting(false)
+                sunOverlay(layout, landscape: landscape).allowsHitTesting(false)
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { point in addMarker(at: point, layout: layout) }
@@ -158,7 +201,7 @@ struct ViewfinderView: View {
                     if flash { Color.white.opacity(0.6).allowsHitTesting(false) }
                 }
                 if landscape { landscapeHUD(layout) } else { portraitHUD(layout) }
-                if picture.scope != ScopeKind.none && camera.status == .running {
+                if picture.scope != ScopeKind.none && camera.status == .running && !sunActive {
                     VStack {
                         Spacer()
                         HStack { ScopePanel(model: scopeModel, kind: picture.scope); Spacer() }
@@ -182,7 +225,26 @@ struct ViewfinderView: View {
             applyExposure()
         }
         .task(id: shot.lut) { await loadLut() }
-        .onDisappear { camera.setPictureActive(false); camera.stop(); motion.stop() }
+        .onDisappear {
+            camera.setPictureActive(false); camera.stop(); motion.stop()
+            #if os(iOS)
+            tracker.stop()
+            #endif
+        }
+        #if os(iOS)
+        .onChange(of: locator.location) { _, loc in
+            guard let loc, sunLat == nil else { return }
+            sunLat = loc.coordinate.latitude; sunLon = loc.coordinate.longitude
+        }
+        .sheet(isPresented: $sunPickDate) {
+            NavigationStack {
+                DatePicker("Day", selection: $sunTime, displayedComponents: .date).datePickerStyle(.graphical).padding()
+                    .navigationTitle("Sun on which day?")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { sunPickDate = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        #endif
         .fileImporter(isPresented: $importingLut, allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .plainText]) { result in
             switch result {
             case .success(let url): Task { await importLut(url) }
@@ -226,8 +288,10 @@ struct ViewfinderView: View {
                 statusColumn(layout)
                 Spacer()
                 VStack(spacing: 4) {
-                    exposureLine
-                    focusLine
+                    if sunActive { sunStrip.padding(.horizontal, 10) } else {
+                        exposureLine
+                        focusLine
+                    }
                 }
                 focalChips.padding(.horizontal, 8)
                 HStack {
@@ -243,7 +307,7 @@ struct ViewfinderView: View {
             HStack {
                 VStack(spacing: 8) { shotSizeButtons }.padding(.leading, 10)
                 Spacer()
-                VStack(spacing: 10) { toolButtons }.padding(.trailing, 10)
+                toolRail.padding(.trailing, 10)
             }
         }
     }
@@ -253,6 +317,7 @@ struct ViewfinderView: View {
             VStack(spacing: 2) {
                 topRow(landscape: true)
                 Spacer()
+                if sunActive { sunStrip.padding(.bottom, 4) }
                 HStack(spacing: 8) {
                     shotSizeButtons
                     focalChips
@@ -261,7 +326,7 @@ struct ViewfinderView: View {
             }
             .padding(.vertical, 10)
             HStack {
-                VStack(spacing: 8) { toolButtons }.padding(.leading, 14)
+                toolRail.padding(.leading, 14)
                 Spacer()
                 VStack(spacing: 16) {
                     setupButton
@@ -280,16 +345,21 @@ struct ViewfinderView: View {
 
     private func topRow(landscape: Bool) -> some View {
         HStack(spacing: 8) {
-            Button { dismiss() } label: { Image(systemName: "xmark").font(.headline).padding(8).background(Theme.panel, in: Circle()) }
-                .buttonStyle(.plain).foregroundStyle(.white)
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle()).overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+            }
+            .buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Close")
             if !landscape { cameraPill }
             Spacer()
             VStack(spacing: 1) {
-                Text(shot.focalLength).font(.system(size: landscape ? 22 : 30, weight: .regular, design: .monospaced)).foregroundStyle(Color(red: 0.79, green: 0.85, blue: 1))
+                (Text(shot.focalLength.replacingOccurrences(of: "mm", with: "")).font(Theme.number(landscape ? 22 : 28))
+                    + Text("mm").font(Theme.number(landscape ? 12 : 14)).foregroundColor(Color(white: 0.65)))
+                    .foregroundStyle(.white)
                 if landscape { exposureLine }
                 let sub = subtitle(landscape: landscape)
                 if !sub.isEmpty {
-                    Text(sub).font(.caption2.monospaced()).foregroundStyle(Color(red: 0.69, green: 0.75, blue: 0.9)).lineLimit(1)
+                    Text(sub).font(.caption2.monospaced()).foregroundStyle(Color(white: 0.72)).lineLimit(1)
                 }
             }
             Spacer()
@@ -314,7 +384,7 @@ struct ViewfinderView: View {
                 Text(QuickRecce.shortName(shot.camera) + " ▾").font(.caption.bold()).lineLimit(1)
                 Text(QuickRecce.setName(shot.lens)).font(.caption2).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
             }
-            .padding(.horizontal, 10).padding(.vertical, 5).background(Theme.panel, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12).frame(height: 40).glass(12)
             .foregroundStyle(.white)
             .frame(maxWidth: 170)
         }
@@ -329,7 +399,10 @@ struct ViewfinderView: View {
                     if a == shot.aspectRatio { Label(a, systemImage: "checkmark") } else { Text(a) }
                 }
             }
-        } label: { Text(shot.aspectRatio).font(.caption.monospaced().weight(.semibold)).hudChip() }
+        } label: {
+            Text(shot.aspectRatio).font(Theme.number(13, .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 40).glass(12)
+        }
             .disabled(locked)
     }
 
@@ -339,9 +412,17 @@ struct ViewfinderView: View {
 
     private func notes(_ layout: ViewfinderLayout) -> [Note] {
         var out: [Note] = []
-        if shot.reference != nil, !layout.lines.fits, !camera.isCinemaCameraFeed {
+        if shot.reference != nil, layout.picture != nil, !camera.isCinemaCameraFeed {
+            let c = layout.coverage
+            // Information only: the frame is drawn at its true size and the camera picture inside it.
+            if c.width < 0.999 || c.height < 0.999 {
+                out.append(Note(short: "Wider than the phone",
+                                full: String(format: "This frame is wider than the phone's lens: the camera picture is shown inside it (%.0f%% of its width, %.0f%% of its height). The dark area is what the phone can't see.", c.width * 100, c.height * 100),
+                                warning: false))
+            }
+        } else if shot.reference != nil, !layout.lines.fits, !camera.isCinemaCameraFeed {
             let wider = Int(((max(layout.lines.widthFraction, layout.lines.heightFraction) - 1) * 100).rounded())
-            out.append(Note(short: "Wider than the phone", full: "Wider than this phone's widest lens can see (\(wider)% more): the frame shows the phone's widest view.", warning: true))
+            out.append(Note(short: "Wider than the phone", full: "Wider than this camera can see (\(wider)% more): the frame shows its widest view.", warning: true))
         }
         if let d = dof, d.tooClose {
             out.append(Note(short: "Too close to focus", full: String(format: "Closer than this lens can focus (%.2f m).", shot.lens.minimumFocusDistance), warning: true))
@@ -397,8 +478,9 @@ struct ViewfinderView: View {
                 + Text(" · Pitch \(Int(t.pitch.rounded()))°")
         }
         return Button { showExposure = true } label: {
-            text.font(.system(size: 13, design: .monospaced)).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 6).background(Color.black.opacity(0.4), in: Capsule())
+            text.font(.system(size: 12, weight: .medium, design: .monospaced)).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(.white).padding(.horizontal, 14).frame(height: 30)
+                .background(.ultraThinMaterial, in: Capsule()).overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -415,7 +497,7 @@ struct ViewfinderView: View {
             Button { showExposure = true } label: {
                 Text((["Focus \(Focus.distanceText(d))", dof.map(Focus.dofText)].compactMap { $0 }).joined(separator: " · "))
                     .font(.system(size: 11, design: .monospaced)).lineLimit(1)
-                    .foregroundStyle(dof?.tooClose == true ? Color.orange : Color(red: 0.79, green: 0.85, blue: 1))
+                    .foregroundStyle(dof?.tooClose == true ? Theme.amber : Color(white: 0.7))
             }
             .buttonStyle(.plain)
         }
@@ -423,21 +505,27 @@ struct ViewfinderView: View {
 
     // MARK: buttons
 
+    /// Focal lengths of the lens or set, as one segmented strip; the current one in red.
     private var focalChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(focals, id: \.self) { f in
+                    let on = abs(shot.focalMm - f) < 0.5
                     Button { setFocal(f) } label: {
-                        Text(f.rounded() == f ? "\(Int(f))" : String(format: "%.1f", f)).font(.callout.monospacedDigit().weight(.semibold))
-                            .frame(minWidth: 40).padding(.vertical, 8).padding(.horizontal, 6)
-                            .background(abs(shot.focalMm - f) < 0.5 ? Color.blue : Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 9))
-                            .foregroundStyle(abs(shot.focalMm - f) < 0.5 ? Color.white : Color.black)
+                        Text(f.rounded() == f ? "\(Int(f))" : String(format: "%.1f", f)).font(Theme.number(14, on ? .bold : .medium))
+                            .frame(minWidth: 42, minHeight: 36).padding(.horizontal, 2)
+                            .background(on ? Theme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(on ? Color.white : Color(white: 0.85))
                     }
                     .buttonStyle(.plain)
                     .disabled(locked)
                 }
             }
+            .padding(4)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 1))
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var shotSizeButtons: some View {
@@ -448,12 +536,12 @@ struct ViewfinderView: View {
                 Button {
                     if let f = target, !locked { setFocal(f); shot.shotType = size.shotType; shot.touch() }
                 } label: {
-                    Text(String(size.label.prefix(1))).font(.caption.bold()).frame(width: 32, height: 32)
-                        .background(active ? Color.blue : Color.white.opacity(0.85), in: Circle())
-                        .foregroundStyle(active ? Color.white : Color.black)
+                    Text(String(size.label.prefix(1))).font(.system(size: 12, weight: .bold)).frame(width: 34, height: 34)
+                        .background(active ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(active ? 0 : 0.16), lineWidth: 1))
+                        .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
-                .opacity(0.72)
             }
         }
     }
@@ -461,6 +549,9 @@ struct ViewfinderView: View {
     @ViewBuilder private var toolButtons: some View {
         roundButton("Grid", on: showThirds) { showThirds.toggle() }
         roundButton("Level", on: showLevel) { showLevel.toggle() }
+        #if os(iOS)
+        roundButton("Sun", on: sunOn) { toggleSun() }
+        #endif
         guidesMenu
         #if os(iOS)
         lutMenu
@@ -471,11 +562,24 @@ struct ViewfinderView: View {
         roundButton("Notes", on: false) { showNotes = true }
     }
 
+    /// The tools in one glass rail.
+    private var toolRail: some View {
+        VStack(spacing: 4) { toolButtons }
+            .padding(.vertical, 6).padding(.horizontal, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 1))
+    }
+
     /// Camera, lens and frame for the shot (same sheet as a new recce).
     private var setupButton: some View {
         Button { if locked { show("Zoom is locked (Guides › Lock zoom)") } else { showSetup = true } } label: {
-            Text("Setup").font(.system(size: 11, weight: .bold)).frame(width: 48, height: 48)
-                .background(Color.white.opacity(0.9), in: Circle()).foregroundStyle(Color.black)
+            VStack(spacing: 1) {
+                Image(systemName: "slider.horizontal.3").font(.system(size: 16, weight: .medium))
+                Text("SETUP").font(.system(size: 8, weight: .semibold))
+            }
+            .frame(width: 50, height: 50)
+            .background(.ultraThinMaterial, in: Circle()).overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .foregroundStyle(.white)
         }
         .buttonStyle(.plain)
     }
@@ -508,10 +612,27 @@ struct ViewfinderView: View {
             .buttonStyle(.plain)
     }
 
+    /// A tool in the rail: icon and small label; red when on.
     private func roundLabel(_ title: String, on: Bool) -> some View {
-        Text(title).font(.system(size: 10, weight: .bold)).frame(width: 42, height: 42)
-            .background(on ? Color.blue : Color.white.opacity(0.9), in: Circle())
-            .foregroundStyle(on ? Color.white : Color.black)
+        let symbol: String
+        switch title {
+        case "Grid": symbol = "grid"
+        case "Level": symbol = "level"
+        case "Guides": symbol = "viewfinder"
+        case "LUT": symbol = "camera.filters"
+        case "Expo": symbol = "waveform.path.ecg"
+        case "Notes": symbol = "mic"
+        case "Sun": symbol = "sun.max"
+        default: symbol = "circle"
+        }
+        return VStack(spacing: 2) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+            Text(title.uppercased()).font(.system(size: 8, weight: .semibold))
+        }
+        .frame(width: 44, height: 44)
+        .background(on ? Theme.accent.opacity(0.2) : Color.clear, in: Circle())
+        .foregroundStyle(on ? Theme.accent : Color(white: 0.86))
+        .accessibilityLabel(title)
     }
 
     /// The shot's look: built-in looks and imported .cube files, before / after, and what the LUT expects as input.
@@ -568,8 +689,8 @@ struct ViewfinderView: View {
 
     private var captureButton: some View {
         Button { Task { await capture() } } label: {
-            Circle().strokeBorder(.white, lineWidth: 4).frame(width: 66, height: 66)
-                .overlay(Circle().fill(.white).padding(7))
+            Circle().strokeBorder(.white, lineWidth: 3).frame(width: 74, height: 74)
+                .overlay(Circle().fill(.white).padding(8))
         }
         .buttonStyle(.plain)
         .disabled(camera.status != .running)
@@ -630,7 +751,7 @@ struct ViewfinderView: View {
 
     /// Where the frame edges really fall for a lens with a distortion profile (screen points).
     private func distortionPoints(_ layout: ViewfinderLayout) -> [CGPoint] {
-        guard showDistortion, layout.lines.fits, let ref = shot.reference,
+        guard showDistortion, layout.lines.fits || layout.picture != nil, let ref = shot.reference,
               let model = Distortion.model(for: shot.lens, focalMm: shot.focalMm),
               Distortion.withinCalibration(shot.lens, widthMm: ref.deliveredWidthMm, heightMm: ref.deliveredHeightMm),
               ref.tanHalfH > 0, ref.tanHalfV > 0 else { return [] }
@@ -650,6 +771,13 @@ struct ViewfinderView: View {
         return compareFocals().compactMap { f in
             let lens = FocalOptions.lens(for: shot.lens, focal: f)
             guard let ref = Framing.reference(camera: shot.camera, lens: lens, focalLengthMm: f, aspectRatio: shot.aspectValue) else { return nil }
+            if layout.picture != nil, let cur = shot.reference, cur.tanHalfH > 0 {
+                // Picture drawn inside a wide frame: the other frames scale with the current one, if they fit the screen.
+                let k = layout.frame.width / (2 * cur.tanHalfH)
+                let fw = 2 * ref.tanHalfH * k, fh = 2 * ref.tanHalfV * k
+                guard fw <= layout.screenWidth + 1, fh <= layout.screenHeight + 1 else { return nil }
+                return (f, CGRect(x: layout.frame.midX - fw / 2, y: layout.frame.midY - fh / 2, width: fw, height: fh))
+            }
             let lines = Viewfinder.frameLines(ref, on: zoomed)
             guard lines.fits else { return nil }
             let r = Viewfinder.frameRect(lines, in: layout.area)
@@ -657,7 +785,9 @@ struct ViewfinderView: View {
         }
     }
 
+    /// "≈ 24mm · 16:9 · 51°": "≈" until the phone is calibrated (the frame lines are approximate).
     private var frameLabel: String {
+        (camera.fovSource.calibrated || camera.isCinemaCameraFeed ? "" : "≈ ") +
         [shot.focalLength.isEmpty ? nil : shot.focalLength, shot.aspectRatio, shot.reference.map { "\(Int($0.deliveredFov.horizontal.rounded()))°" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
@@ -672,14 +802,14 @@ struct ViewfinderView: View {
             p.lut = loaded.lut
             p.input = luts.input(id)
             p.lutKey = "\(id)|\(p.input.rawValue)"
-            if lutCompare, layout.video.width > 0 { p.split = (lutSplit * width - layout.video.x) / layout.video.width }
+            if lutCompare, layout.shown.width > 0 { p.split = (lutSplit * width - layout.shown.x) / layout.shown.width }
         }
         p.falseColour = falseColourOn
         p.zebraLevel = zebrasOn ? zebraLevel : nil
         p.peaking = peakingOn ? (PeakingLevel(rawValue: peakingLevelRaw) ?? .medium) : nil
         p.peakingColour = PeakingColour(rawValue: peakingColourRaw) ?? .red
         p.scope = scopeKind
-        let c = Scopes.crop(frame: shot.reference == nil ? nil : layout.frame, video: layout.video)
+        let c = Scopes.crop(frame: shot.reference == nil ? nil : layout.frame, video: layout.shown)
         p.crop = CGRect(x: c.0, y: c.1, width: c.2 - c.0, height: c.3 - c.1)
         #endif
         return p
@@ -884,9 +1014,12 @@ struct ViewfinderView: View {
             let data = try await camera.capturePhoto()
             let name = try FileStore.saveReference(data)
             let ref = ShotReference(fileName: name)
+            // The shot's settings now, kept with the photo (the shot can be changed later), and whether it was calibrated.
+            ref.remember(shot, calibrated: camera.fovSource.calibrated)
             let l = lastLayout
-            if l.video.width > 0, l.video.height > 0 {
-                let r = Monitor.frameInPicture(l.frame, video: l.video)
+            if l.shown.width > 0, l.shown.height > 0 {
+                // A frame wider than the phone sees keeps its true size around the photo (past 0...1).
+                let r = Monitor.frameInPicture(l.frame, video: l.shown)
                 ref.frameX = r.x; ref.frameY = r.y; ref.frameWidth = r.width; ref.frameHeight = r.height
             }
             context.insert(ref)
@@ -901,6 +1034,137 @@ struct ViewfinderView: View {
             show(error.localizedDescription)
         }
     }
+
+    // MARK: - Sun on the viewfinder
+
+    private var sunActive: Bool {
+        #if os(iOS)
+        return sunOn
+        #else
+        return false
+        #endif
+    }
+
+    /// The sun's path and position over the camera picture (where it is drawn), and the aim mark "Align" uses.
+    @ViewBuilder private func sunOverlay(_ layout: ViewfinderLayout, landscape: Bool) -> some View {
+        #if os(iOS)
+        if sunOn, let lat = sunLat, let lon = sunLon {
+            let shown = layout.shown
+            ZStack {
+                SkyOverlay(tracker: tracker, video: shown,
+                           view: RecceKit.PreviewView.fromFormat(longSideFov: camera.baseLongSideFov, longOverShort: camera.formatAspect, portrait: !landscape),
+                           zoom: camera.zoom,
+                           path: SunPlan.path(sunTime, latitude: lat, longitude: lon, timeZone: .current, stepMinutes: 10),
+                           time: sunTime, latitude: lat, longitude: lon, skyline: shot.scene?.session?.skyline ?? [])
+                Circle().stroke(Theme.sunGold, lineWidth: 2).frame(width: 20, height: 20)
+                    .position(x: shown.midX, y: shown.midY)
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// Compact sun controls: time and day, a time slider, Align (when the sun is up), save the time with the shot;
+    /// compass nudges in a small menu. Short messages only appear for a moment.
+    @ViewBuilder private var sunStrip: some View {
+        if let lat = sunLat, let lon = sunLon {
+            let bounds = SunPlan.dayBounds(sunTime, timeZone: .current)
+            let last = max(bounds.1.timeIntervalSince(bounds.0) / 60 - 1, 1)
+            let realSun = Solar.position(at: .now, latitude: lat, longitude: lon)
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sun.max.fill").font(.system(size: 13)).foregroundStyle(Theme.sunGold)
+                    Text(SunText.clock(sunTime)).font(Theme.number(13, .semibold))
+                    Slider(value: Binding(get: { min(max(sunTime.timeIntervalSince(bounds.0) / 60, 0), last) },
+                                          set: { sunTime = bounds.0.addingTimeInterval($0.rounded() * 60) }),
+                           in: 0...last)
+                        .tint(Theme.sunGold)
+                    Button { shiftSunDay(-1) } label: { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).frame(width: 22, height: 28) }
+                    Button { sunPickDate = true } label: {
+                        Text(sunTime.formatted(.dateTime.day().month(.abbreviated))).font(Theme.number(12))
+                    }
+                    Button { shiftSunDay(1) } label: { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).frame(width: 22, height: 28) }
+                }
+                HStack(spacing: 6) {
+                    if realSun.elevation > 0 { sunPill("Align on sun", prominent: true) { alignOnSun(realSun) } }
+                    sunPill("Save time to shot \(shot.shotNumber)") {
+                        shot.plannedTime = sunTime
+                        shot.touch()
+                        try? context.save()
+                        flashSun("Saved \(SunText.clock(sunTime)) with shot \(shot.shotNumber)")
+                    }
+                    Spacer(minLength: 0)
+                    if let note = sunNote { Text(note).font(.caption2).foregroundStyle(Color(white: 0.8)).lineLimit(1) }
+                    Menu {
+                        Button("Compass −1°") { setSunOffset(sunOffset - 1) }
+                        Button("Compass +1°") { setSunOffset(sunOffset + 1) }
+                        if sunOffset != 0 { Button(String(format: "Reset compass (%+.0f°)", sunOffset)) { setSunOffset(0) } }
+                    } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .bold)).frame(width: 30, height: 26)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .glass(14)
+            .frame(maxWidth: 440)
+        } else {
+            Text(locator.error ?? "Finding your location…").font(.caption).foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 6).glass(12)
+        }
+    }
+
+    private func flashSun(_ text: String) {
+        sunNote = text
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if sunNote == text { sunNote = nil }
+        }
+    }
+
+    private func sunPill(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .semibold)).padding(.horizontal, 10).frame(height: 26)
+                .background(prominent ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.white.opacity(0.12)), in: Capsule())
+                .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleSun() {
+        sunOn.toggle()
+        guard sunOn else { tracker.stop(); return }
+        sunTime = shot.plannedTime ?? .now
+        sunNote = nil
+        if let s = shot.scene?.session, let lat = s.latitude, let lon = s.longitude { sunLat = lat; sunLon = lon }
+        else if let loc = locator.location { sunLat = loc.coordinate.latitude; sunLon = loc.coordinate.longitude }
+        locator.request()          // true north needs the location
+        sunOffset = CompassCorrection.offset
+        tracker.headingOffset = sunOffset
+        tracker.start()
+    }
+
+    private func shiftSunDay(_ days: Int) {
+        sunTime = Calendar.current.date(byAdding: .day, value: days, to: sunTime) ?? sunTime
+    }
+
+    /// The camera's aim (centre of the picture) is put on the real sun: the compass is corrected by the difference.
+    private func alignOnSun(_ realSun: SolarPosition) {
+        guard let p = tracker.pose else { flashSun("No rotation sensor"); return }
+        let az = SunPlan.direction(p.forward).azimuth
+        let fix = SunPlan.azimuthDifference(realSun.azimuth, az)
+        setSunOffset(SunPlan.azimuthDifference(sunOffset + fix, 0))
+        flashSun(String(format: "Compass %+.0f°", fix))
+    }
+
+    private func setSunOffset(_ v: Double) {
+        sunOffset = v
+        CompassCorrection.offset = v
+        tracker.headingOffset = v
+    }
+    #endif
 
     private func show(_ text: String) {
         withAnimation { message = text }
@@ -959,7 +1223,7 @@ struct FrameOverlay: View {
                     }
                 }
                 // Frame line with a dark edge (visible on bright scenes); orange when wider than the phone sees.
-                let clipped = !layout.lines.fits
+                let clipped = layout.trueFrame != nil
                 let colour: Color = locked ? Theme.locked : (clipped ? .orange : Theme.frameLine)
                 ctx.stroke(Path(frame), with: .color(.black.opacity(0.55)), lineWidth: 3.5)
                 ctx.stroke(Path(frame), with: .color(colour), style: StrokeStyle(lineWidth: 1.5, dash: approximate ? [14, 8] : []))
@@ -1124,20 +1388,22 @@ struct SplitHandle: View {
     }
 }
 
-/// The shot's newest reference photo, small; tap to open the shot.
+/// The shot's best reference photo (taken at its current framing, else the newest), cut to its frame; tap to open the shot.
 struct LastFrameThumb: View {
     let shot: RecceShot
     let action: () -> Void
-    @State private var image: PlatformImage?
-
-    private var newest: ShotReference? { shot.references.max { $0.date < $1.date } }
 
     var body: some View {
         Button(action: action) {
             ZStack {
                 LinearGradient(colors: [Color(red: 0.37, green: 0.55, blue: 0.84), Color(red: 0.08, green: 0.16, blue: 0.35)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                if let image { Image(platformImage: image).resizable().scaledToFill() }
+                if let ref = shot.bestReference, let size = ReferenceImages.photoSize(ref.fileURL) {
+                    let crop = shot.crop(of: ref)
+                    CroppedReferenceImage(request: ReferenceImages.request(ref, shot: shot, maxSide: 240),
+                                          aspect: CGFloat(min(max(crop.aspect(photoWidth: Int(size.width), photoHeight: Int(size.height)), 0.2), 6)))
+                        .scaledToFill()
+                }
             }
             .frame(width: 46, height: 46)
             .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -1145,16 +1411,5 @@ struct LastFrameThumb: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open shot \(shot.shotNumber)")
-        .task(id: newest?.fileName) {
-            guard let url = newest?.fileURL else { image = nil; return }
-            image = await Task.detached(priority: .utility) { () -> PlatformImage? in
-                guard let full = ImageLoader.load(url) else { return nil }
-                #if os(iOS)
-                return full.preparingThumbnail(of: CGSize(width: 140, height: 140 * full.size.height / max(full.size.width, 1))) ?? full
-                #else
-                return full
-                #endif
-            }.value
-        }
     }
 }

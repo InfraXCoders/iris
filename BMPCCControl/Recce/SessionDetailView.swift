@@ -28,6 +28,9 @@ struct SessionDetailView: View {
                         .disabled(locator.isLocating)
                 }
                 if let e = locator.error { Text(e).font(.caption).foregroundStyle(.orange) }
+                if session.hasLocation {
+                    NavigationLink { RecceMapView(focusSessionId: session.id) } label: { Label("Show on map", systemImage: "map") }
+                }
             }
 
             Section("Sun") {
@@ -86,8 +89,20 @@ struct SessionDetailView: View {
             }
 
             Section("Share") {
-                Button { makePDF() } label: { Label(exporting ? "Creating report…" : "Create PDF report", systemImage: "doc.richtext") }
-                    .disabled(exporting)
+                Button { makePDF(frameGuides: false) } label: {
+                    Label { VStack(alignment: .leading) {
+                        Text(exporting ? "Creating PDF…" : "Create PDF shot list")
+                        Text("Cadrage-style: each shot's photo cut to its frame, settings and notes").font(.caption).foregroundStyle(.secondary)
+                    } } icon: { Image(systemName: "doc.richtext") }
+                }
+                .disabled(exporting)
+                Button { makePDF(frameGuides: true) } label: {
+                    Label { VStack(alignment: .leading) {
+                        Text("PDF with frame guides")
+                        Text("The same, with the frame edge, thirds and centre on each picture").font(.caption).foregroundStyle(.secondary)
+                    } } icon: { Image(systemName: "squareshape.split.3x3") }
+                }
+                .disabled(exporting)
                 Button { makeJSON() } label: { Label("Export JSON (works with the Android app)", systemImage: "curlybraces") }
                 if let url = exportURL {
                     ShareLink(item: url) { Label("Share \(url.lastPathComponent)", systemImage: "square.and.arrow.up") }
@@ -96,6 +111,8 @@ struct SessionDetailView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
         .navigationTitle(session.projectName)
         .sheet(isPresented: $showNote) { NoteComposer(session: session, shotId: nil) }
         .onChange(of: locator.location) { _, loc in
@@ -103,15 +120,30 @@ struct SessionDetailView: View {
             session.latitude = loc.coordinate.latitude
             session.longitude = loc.coordinate.longitude
             session.touch()
+            // A place name for an empty or default location.
+            let current = session.locationName.trimmingCharacters(in: .whitespaces)
+            if current.isEmpty || current == "Location" || current == "Location scouting" {
+                Task {
+                    if let name = await Places.name(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude) {
+                        session.locationName = name
+                        session.touch()
+                    }
+                }
+            }
         }
         .onDisappear { session.touch(); try? context.save() }
     }
 
-    private func makePDF() {
+    private func makePDF(frameGuides: Bool) {
         exporting = true
         exportError = nil
-        defer { exporting = false }
-        do { exportURL = try ReportPDF.make(for: session) } catch { exportError = error.localizedDescription }
+        exportURL = nil
+        Task { @MainActor in
+            // Let "Creating PDF…" show before the photos are read and cropped.
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            do { exportURL = try ReportPDF.make(for: session, frameGuides: frameGuides) } catch { exportError = error.localizedDescription }
+            exporting = false
+        }
     }
 
     private func makeJSON() {
